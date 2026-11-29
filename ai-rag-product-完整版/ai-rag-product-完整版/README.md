@@ -1,171 +1,216 @@
-# 产品说明智能问答机器人（课堂演示）
+# 产品说明书智能问答系统（混合检索版）
 
-根据设计文档实现的可运行问答系统，包含 Chroma 语义检索和字符基线。内置的“星云笔记”和“轨道任务”完全是**虚构演示产品**；评估结果只说明这组小样例的表现，不代表生产效果。
+RAI-604 人工智能期末大作业 · 方向 5：RAG 知识库问答系统
 
-项目模块、数据流和数据库设计见 [架构文档](ARCHITECTURE.md)；操作人员的上手流程见 [业务操作手册](BUSINESS_OPERATIONS.md)。
+基于检索增强生成（RAG）的产品说明书问答系统。检索采用 **BM25 + bge 中文语义向量（RRF 融合）+ cross-encoder 重排**，生成为 GLM-4-Flash。
 
-## PostgreSQL + Chroma 启动与旧库迁移
+| 指标 | 数值 |
+|---|---|
+| 测试集正确率（179 题） | **56.4%**（101/179） |
+| 检索 Hit@5 | 68.0%（开发集）/ 60.8%（测试集） |
+| 拒答准确率 | 32/36 |
+| 忠实度 / 相关性（人工 0–2） | 0.625 / 0.613 |
+| 端到端延迟 P50 | 约 2.5 s |
 
-新版默认使用 `hybrid` 混合检索。BM25 优先找到精确规格，Chroma 补充语义相似的候选。针对操作和故障，系统可从已保存的原文按小节组合证据，保留适用条件和操作顺序。PostgreSQL 保存原文、产品、FAQ、对话、反馈和评测记录。Chroma 保存向量、片段 ID、产品和版本，引用原文从 PostgreSQL 读取。
+---
 
-1. 复制 `.env.example` 为 `.env`。使用本地 PostgreSQL 时填写 `POSTGRES_PASSWORD` 并启动 Docker Desktop，应用启动脚本会自动通过 Compose 启动数据库并等待就绪。使用已有 PostgreSQL 时填写 `RAG_DATABASE_URL`。应用数据库角色需要在目标 schema 建表，评测隔离还需要创建 schema 的权限。
-2. 留空 Chroma 配置时，启动脚本会通过 Docker Compose 启动本地 Chroma，确认可用后把 `CHROMA_MANAGED`、`CHROMA_HOST`、`CHROMA_PORT` 和 `CHROMA_SSL` 写入 `.env`。默认地址为 `127.0.0.1:8001`，数据保存在 Docker 数据卷中。这个 Chroma 单节点容器内部使用 SQLite。如果部署要求彻底避免 SQLite，请配置 Chroma Cloud（`CHROMA_API_KEY`、`CHROMA_TENANT`、`CHROMA_DATABASE`）或符合该要求的已有 Chroma 服务（`CHROMA_HOST` 等）。切换到已有服务前，请移除 `.env` 中自动生成的本地 Chroma 配置。
-3. 停止仍在写旧库的服务，双击 macOS 的 `start_mac.command` 或 Windows 的 `启动.bat`。在新版页面打开「知识配置 → 旧库迁移」，点击「一键迁移旧库」。默认读取 `data/rag.sqlite3`，也可通过 `RAG_LEGACY_DB` 指定其他旧库。
+## 一、包内已包含什么
 
-也可以使用终端命令完成迁移并启动新版：
+**数据库已随包提供，无需重建即可运行。**
 
-```bash
-python run_server.py --migrate-sqlite data/rag.sqlite3
+```
+data/sms.sqlite3        约 472 MB
+  ├── 15 个产品、22,686 个片段
+  ├── chunks.vector      4096 维字符向量（bm25 / hash 检索与产品识别依赖）
+  └── semantic_vectors   bge-base-zh 语义向量（768 维，22,686 条）
 ```
 
-后续可直接运行 `python run_server.py` 启动。两个平台脚本均接受 `--migrate-sqlite 路径`，也可用 `--setup-only` 检查服务并初始化数据库，或用 `--setup-chroma` 只准备 Chroma。单独调用 `migrate_sqlite.py` 或 `seed.py` 时，请先设置 PostgreSQL 与 Chroma 连接环境变量。
+若数据库缺失或损坏，按第五节重建。
 
-- 迁移只读旧库，复用同一 Embedding 模型下内容指纹匹配的向量，缺失或变动的片段自动补建。命令输出各 PostgreSQL 表的导入行数和 Chroma 向量核对结果。Chroma 同步发生故障后可用同一个源文件重试。同一目标 schema 已有业务数据时，请换用空 schema。
-- 默认 Embedding 为 `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`。服务启动时会在后台准备本地模型。已有语料向量可直接导入，实际问答仍需要同一个模型编码新问题。首次模型下载未完成时，问答会提示重试。也可在终端运行 `python run_server.py --setup-embedding` 单独准备模型，或配置兼容的 Embedding API。
-- 资料更新后会在对应产品版本的下次语义查询前同步。也可点击「知识配置 → 补建语义向量索引」或运行 `python reindex.py` 主动同步。不同部署共享一个 Chroma 数据库时，请用不同的 `CHROMA_COLLECTION` 命名空间。
-- 旧 SQLite 旁边的模型配置是单独的本地文件。新版可以在网页重新保存，或使用 `RAG_LLM_CONFIG` 指向已有配置文件。不需要把密钥导入 PostgreSQL 或 Chroma。
-- 新版的在线评测使用隔离 PostgreSQL schema；「测试集与评测」可选混合检索、Chroma、FAISS、BM25 或字符检索做对照。BM25 在 PostgreSQL 模式按当前产品版本计算，旧 SQLite FTS5 的历史性能数字不可直接套用。
+## 二、快速开始（三步）
 
-开发回归可设置 `RAG_LEGACY_TEST=1` 保留旧版行为测试。集成测试需要显式设置 `RAG_INTEGRATION_DATABASE_URL` 与 Chroma 连接变量。
+### 1. 安装依赖
 
-## 快速启动
-
-两个平台的启动脚本都会创建或复用 `.venv`，并在缺少依赖时安装 `requirements-chroma.txt`。首次安装依赖需要联网。启动入口读取项目根目录的 `.env`，同名进程环境变量优先。关闭问答应用后，本地 PostgreSQL、Chroma 容器和数据卷会继续保留。
-
-macOS 也可以在项目目录手动运行：
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-chroma.txt
-python run_server.py
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Windows 在项目目录运行 `启动.bat`，或直接双击。带 `--setup-only` 时执行同样的服务检查，完成后退出。
+`requirements.txt` 含 11 项：fastapi、pydantic、uvicorn、python-multipart、numpy、scikit-learn、pypdf、openpyxl、**torch、sentence-transformers、faiss-cpu**。
 
-访问启动终端打印的地址（通常为 http://127.0.0.1:8000 ，若该端口被旧服务占用则自动换用其他端口）。API 文档位于 `/docs`。`python evaluate.py` 会在临时数据库中导入示例资料并运行 8 个可复现的问题，不会污染演示数据。
+> 后三项用于语义检索与重排。**缺失时 semantic 模式会 503，hybrid 会静默退化为纯 BM25**（接口仍返回 200）。启动后请用下面的状态接口确认。
 
-## 演示路线
+### 2. 配置模型
 
-1. 聊天窗口顶部列出咨询次数最多的 6 个产品名称；若尚无咨询记录，列出所有已有知识库的产品。列表可点击标题展开或收起，选择产品后自动收起。点击“星云笔记”，在 2.0 版本问“最多支持多少个标签？”，查看 20 个标签和来源。
-2. 切换到 1.0 问同样问题，查看 10 个标签，展示版本隔离。
-3. 问“附件大小限制是多少？”，然后追问“那最多多少 MB？”，展示会话上下文。
-4. 问“支持语音转写吗？”，展示资料不足时拒答；问“我要退款”，展示转人工摘要。
-5. 点击“换产品”查看全部已有知识库的产品；也可展开“按名称或功能查找产品”搜索“邮件提醒”，或直接问“有没有轨道任务的知识库？”。输入“有没有火星商城的知识库？”会提示联系人工。
-6. 点击顶部“知识配置”，选择目标产品并填写版本，上传 Markdown、TXT、HTML、HTM、DOCX 或文字 PDF；按“导入 → QA 问答分段 → 完成”预览清洗结果、调整问题表达和勾选 QA，再确认入库。
-7. 展开“补充问答与知识缺口”，点击“+ 手动补充问答”，选择产品、版本并填写问题和答案；有缺口时也可点击对应问题旁的“+ 补充答案”。再次提问可看到“人工补充”来源。
-8. 在“知识配置”中选择目标产品和版本，展开“整理产品话术”并点击“从资料生成问答”。系统会从该范围资料的主题说明、操作和故障条目生成具体话术问答，列表中可查看问题、答案和来源。未选择目标产品或未填写版本时会提示先选择范围。服务启动不会自动训练。
-9. 对有依据的回答点击“有帮助”或“没帮助”，页面会显示保存结果；“使用统计”中可查看评价数量。评价绑定到该条回答，即使后来切换会话，也不会误记到其他回答。
-10. 在“知识配置 → 模型 Prompt 配置”查看默认提示词，编辑后点击“保存配置”；“恢复默认”会清除自定义内容并重新使用 `prompts/answer.txt`。当前未接入模型时，页面会说明配置尚未用于回答。
-11. 点击右侧“查看效果评估”，在弹窗中查看问答整理曲线、回答状态混淆矩阵、检索命中率@1/@3/@5 与逐案例对比；按“关闭”或 Esc 返回主界面。固定样例在当前数据库副本上运行，不增加正式咨询记录；每张图下方有指标口径和结果解读。曲线记录问答整理，不是模型 loss 曲线。
+把下面的内容写入 `data/sms.llm.json`，填入自己的 API Key（**不要提交到仓库**）：
 
-## 资料导入与清洗
-
-在独立的“知识配置”界面上传资料，流程为 **导入 → QA 问答分段 → 完成**。导入步骤可以选择是否过滤页码、移除相邻重复行，配置片段长度（120–2000 字）和长片段重叠长度（小于片段长度的一半），并直接填写新版本。默认长度为 360 字、重叠 50 字；标题占用片段空间时，实际重叠最多为正文容量的一半。预览只解析文件，不写入知识库；第二步展示清洗统计、清洗后原文、检索片段和候选 QA，可调整问题表达、取消勾选不合适的 QA，答案保持来源原句。确认后，后端重新处理原文件并仅保存已选择的 QA，同时保存检索片段及本次清洗参数。没有识别出 QA 时也可保存片段，后续补充人工问答。完成后点击“测试问答”自动切换到导入的产品和版本。
-
-上传 `.txt`、`.md`、`.html`、`.htm`、`.docx` 或可提取文字的 `.pdf` 后，系统默认依次执行：文字提取 → Unicode/全角 ASCII 与换行规范化 → 去除不可见控制字符和多余空白 → 过滤明确的页码行、空行与相邻重复行 → 保留标题并合并短标签/数值行 → 按 360 字切片（长片段重叠 50 字）→ 向量化入库。HTML 会提取可见正文、保留标题和段落分隔，忽略脚本、样式、导航和页脚；支持 UTF-8 及声明编码的页面。产品事实中的数字和单位不会被主动改写。
-
-上传结果和知识管理列表会显示原始/保留行数及各类删除数量；同一份统计也保存在文档记录的 `cleaning_report` 字段。已有的示例资料会在再次运行 `seed.py` 时重建；此前上传的旧资料需重新上传才能应用新流程。扫描版 PDF 仍需先用 OCR 转成可提取文字。
-
-在「知识配置 → 目标产品已有资料」点击每份文档旁的「查看 QA」，可以按问题或答案搜索已入库的问答。新导入的资料会显示清洗后的来源行号。导入预览识别连续操作步骤、故障现象与解决方法、规格键值及两列 Markdown 参数表，保留可识别的适用条件和提示。候选问答支持搜索、批量勾选、修改问题和核对同题多答案后入库。旧文档仍可查看已保存的问答，新规则在后续导入时生效。
-
-## 测试集与评测
-
-1. 在顶部打开「测试集与评测」，新建测试集并添加用例，或下载模板后导入 Excel（`.xlsx`，第一张工作表）或 CSV。表格支持中文列名或 API 字段名。产品填写产品 ID，建议把版本列设为文本，例如 `1.0`。关键词和前置问句可用换行或竖线分隔。
-2. 有答案的用例至少填写参考答案或关键词。标注来源文件名或证据原文后，系统计算 Hit@1/3/5、MRR@5 和回答引用命中率。自动评分并列展示严格字符串口径和格式、单位等价口径。例如 `600L` 和 `600 升` 在等价口径下计为同一数值。比较旧评分版本时统一用严格口径。人工评分和点评独立汇总。
-3. 批量评测可配置最多 4 个方案，选择字符或语义检索、阈值、回答模式和模型 ID。自动模式用 FAQ 或原文；比较生成模型时选 LLM 模式，并填写当前服务商下的模型 ID。各方案共用同一份知识库快照，结果会记录请求模型和服务返回的实际模型（如提供）。
-4. 选择历史评测方案作为回归基线，或在评测记录中点击「复用方案」。对比显示退步、改善、证据排名下降和新增、移除或编辑的用例。结果页包含期望与实际状态、答案、证据排名、缺失关键词和失败诊断，可下载 Markdown 或 JSON 报告。评测问答在临时数据库执行，历史结果保存在项目数据库中。
-
-## 常见问题整理与回答
-
-导入资料时，`app/faq.py` 会识别 `Q:/A:`、`问题:/答案:` 以及同一行的问答对；也会从**明确写出的事实**生成常见问法，包括功能是否支持、数量/文件大小限制、操作步骤、忘记密码、价格、保修期、适用场景和兼容性。生成的答案直接保留文档原句，按产品、版本和来源存入 `faqs` 表，不会凭常识补出未写明的价格或能力。上传结果会显示整理出的常见问题数量。
-
-选择产品后，聊天窗口提供最多 6 个可点击的常见问题。提问时先匹配同产品、同版本的 FAQ；匹配充分则返回原文答案和来源，否则回退到片段检索。相同问题在同版本资料中出现不同答案时转人工确认。可通过 `/api/faqs?product_id=...&version=...` 检查整理结果。
-
-聊天界面使用 `display_answer` 展示较自然的中文表达，并从同产品、同版本的已有 FAQ 中给出最多两个可点击的后续问题；API 的 `answer` 仍保留原始事实答案，`sources` 保留可核对的资料来源。资料不足时会说明当前产品和版本范围，不会补造缺失事实。内置演示知识只有 3 份短文档、13 行事实，主要用于验证版本隔离与拒答，不能覆盖真实客服的大量问法。
-
-服务启动只初始化数据库，不会执行问答训练。在“知识配置”中展开“整理产品话术”并点击“从资料生成问答”后，系统扫描所选产品和版本的资料；界面要求先选择目标产品和版本；API 不传范围时仍可扫描全部资料。除导入时生成的宽泛常见问题外，训练还会将文档中带主题的独立条目（如“首次开机：…”，“无法充电：…”）转成具体问法，答案保留对应原文。系统核对答案来自原文，按产品、版本及来源补充缺少的 FAQ，重复点击不会重复添加。训练区可查看当前范围内的问题、答案和来源；“使用统计”中的“自动问答”包含训练生成的 FAQ。新上传的资料会保存清洗后的原文以便后续重新整理；旧资料会从已保存的片段尽量补建，若旧片段已丢失原始问答结构，需重新上传原文件。
-
-手动整理逐份读取资料、每批最多向量化 64 条问答，避免一次把全部原文和问答向量放入内存。耗时仍随资料数量和长度增加。
-
-这里的“自问自答训练”是基于资料的问答整理和检索增强，不会修改模型参数，也不会把机器人自己生成的回答当成新事实。规则提取无法理解复杂表格、图片、扫描件和隐含语义；自动生成的问法应由产品负责人审核后用于真实客服。退款、投诉等敏感业务仍转人工。
-
-## 手动补充知识缺口
-
-右侧“补充问答与知识缺口”提供手动补充入口，点击后在弹窗中选择产品和版本，以问题/答案格式保存人工 FAQ；无需先产生知识缺口。无答案问题会进入该区列表，按产品和版本区分，也可点击对应的“补充答案”，保存后从未解决列表中移除。答案立即进入该产品版本的检索范围。已有产品和版本的缺口只能补到原范围，避免把答案写到别的产品。若同一问题已有不同答案，接口会阻止写入并提示核对。演示环境没有管理员鉴权，真实部署前需要增加权限和审核流程。
-
-## 设计与边界
-
-- `app/core.py`：文档解析、按事实行切片、4096 维字符 n-gram HashingVectorizer、PostgreSQL 中保存向量、产品和版本过滤、余弦检索与字符重叠重排、会话编排与转人工。字符向量是**离线检索基线**，不是预训练语义 Embedding；新增语义模型与 FAISS 路径见文末补充；生产部署仍需扩展性能与权限。
-- `app/main.py`：FastAPI 接口。`app/static/index.html`：问答、导入和看板页面。
-- 热门产品只统计已有资料的产品，按用户提问次数排序，最多展示 6 个；完全没有咨询记录时展示所有已有知识库的产品。“换产品”始终列出所有已有知识库的产品。产品搜索会匹配名称、别名及知识片段，并把相似结果作为候选交给用户选择。匹配不足时提示联系人工，不自动把相似产品当成目标产品。
-- `data/demo_knowledge.json`：虚构语料；`data/eval_cases.json`、`evaluate.py`：测试问题、期望状态、答案关键字和来源命中率。
-- `prompts/answer.txt`：可选 LLM 的默认系统提示词。页面“模型 Prompt 配置”可保存覆盖内容到 PostgreSQL，调用模型时立即读取；恢复默认后重新使用文件内容。设置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 后调用兼容 Chat Completions 的接口；未设置时直接返回命中原文。FAQ 直接使用已存答案，页面中的固定话术由 `app/core.py` 的 `conversational_answer` 控制，不受该 Prompt 影响。不要把真实密钥提交或打包。
-- 检索阈值 0.16 仅为演示样例的起点。上线前应扩大测试集、标注正确证据，校准阈值并补充冲突检测。扫描版 PDF 没有 OCR。Excel 和 CSV 用于测试用例导入；知识库资料仍使用文档上传入口。
-
-业务数据保存在 PostgreSQL。移动部署时请使用 PostgreSQL 备份和恢复，并用相同模型重新同步 Chroma。SQLite 文件可保留用于旧版数据导入。
-
-
-## 失败案例与改进方向
-
-- 字符检索可扩展常见口语术语，识别明确型号的参数问题后直接读取该型号的规格段。价费、质保期及因果问题需要对应证据。语义检索继续作为可选模式。
-- 新导入的规格段会关联型号与参数，Markdown 表格行随表头检索。生成模式的聚合题可读取更多相关且去重的片段。现有库可直接按原文查型号参数；资料重新导入后才会拥有新的结构化片段。
-
-- “支持语音转写吗？”在示例资料中没有依据，系统拒答。阈值基于小样例，类似措辞仍可能误判，需要更多无答案问题校准。
-- “支持导出 Word 吗？”与“导出 PDF”语义接近，纯字符检索可能误命中；演示版对问题中的英文格式名做显式核对。更多参数和否定表达仍需结构化抽取与证据校验。
-- 只在同产品、同版本范围内使用明确的追问信号。系统可继承部分参数主题或上一轮明确型号；生成时最多携带同范围最近两轮消息，并以本轮资料为事实依据。复杂指代仍需明确对象。
-- 可选 LLM 的输出依赖提示词约束，尚未实现逐句忠实度验证，因此不能将小样例的命中率解释为生成忠实度。
-
-## BM25 倒排召回
-
-正常运行默认使用 BM25 与 Chroma 的混合检索。可显式设置 `RAG_RETRIEVER=bm25` 或 `RAG_RETRIEVER=chroma` 进行单路对照。BM25 按产品版本召回 30 个候选，再使用现有字符算法重排。
-
-PostgreSQL 模式按当前产品版本计算 BM25，无候选时使用字符检索。
-
-在「测试集与评测」可添加「字符检索」和「BM25 + 字符重排」两个方案，复用同一快照比较 Hit@5、严格通过数及逐题候选。`python scripts/benchmark_bm25.py` 可用内置说明书快照测量两个检索器的 P50/P95 和索引构建时间，输出为 JSON。
-## 2026-11-03：课程 RAG 链路补充
-FAISS 作为语义检索对照保留。使用前安装可选依赖并在已配置的 PostgreSQL 上设置环境变量。下方评测结果为历史记录。
-
-```bash
-source .venv/bin/activate
-python -m pip install -r requirements-rag.txt
-python seed.py --course
-export RAG_RETRIEVER=semantic
-export RAG_ANSWER_MODE=extractive
-python reindex.py --backend semantic
-python run_server.py
+```json
+{"provider_id": "custom", "model": "glm-4-flash",
+ "base_url": "https://open.bigmodel.cn/api/paas/v4",
+ "answer_mode": "llm", "keys": {"custom": "你的API Key"}}
 ```
 
-`seed.py --course` 会重建演示产品及虚构校园语料中同产品、版本、来源的资料，保留其他来源。请勿将自行修改过的同名演示文档当正式资料使用。正常启动不会自动添加校园样例。
+### 3. 启动
 
-模型缓存默认位于 `.cache/huggingface`，可通过 HF_HOME 覆盖。首次下载需要网络，缓存后可使用 `HF_HUB_OFFLINE=1`。配置页面新增检索/生成状态与补建语义索引按钮。原文入库后语义向量按需补建；旧数据库无需重传资料即可运行 `reindex.py`。
+**Windows 一键启动：** 双击 `start.bat`（已设好 `RAG_DB`、`RAG_RETRIEVER=hybrid`、阈值 0.10、模型与镜像）。
 
-真实生成可在“知识配置 → 免费 API 与模型选择”中保存服务与 Key，或配置 LLM_BASE_URL、LLM_API_KEY、LLM_MODEL，并设置 `RAG_ANSWER_MODE=llm`。Base URL 后追加 `/chat/completions`；完整配置不代表服务已验证。模型缺失/失败时严格模式返回失败状态，不伪装成模型回答。自动模式 `auto` 保留 FAQ 优先和原文回退；`extractive` 绕过 FAQ 快捷回答并返回 Top-1 原文。FAQ 冲突与敏感业务仍转人工。`.env.example` 仅为参考，应用支持网页配置和进程环境，不自动加载该文件。
+**手动命令行：**
 
-语义 Embedding 默认为本地多语言模型；需 API Embedding 时设 `EMBEDDING_PROVIDER=api`，并分别设置 EMBEDDING_BASE_URL、EMBEDDING_API_KEY、EMBEDDING_MODEL。向量服务和生成服务可独立配置。`RAG_MIN_SCORE` 可覆盖阈值，但必须在独立开发集上校准，不能把相似度当置信概率。
-
-```bash
-python benchmark.py
-python benchmark.py --with-llm --output reports/llm-run
-python review_results.py reports/latest
-python -m pip install -r requirements-docs.txt
-python scripts/plot_results.py reports/latest
-python scripts/build_deliverables.py
-python scripts/package_project.py
+```powershell
+$env:RAG_DB="$PWD\data\sms.sqlite3"
+$env:RAG_RETRIEVER="hybrid"
+$env:RAG_MIN_SCORE="0.10"
+$env:EMBEDDING_PROVIDER="local"
+$env:EMBEDDING_MODEL="BAAI/bge-base-zh-v1.5"
+$env:RAG_RERANK="1"
+$env:HF_ENDPOINT="https://hf-mirror.com"      # 国内下载模型用
+.\.venv\Scripts\python.exe run_server.py
 ```
 
-第二条命令只应在服务配置完整且获准发送教学语料后运行。实验使用临时数据库，不污染正式咨询记录；未执行的方案明确列在 skipped 中。新增依赖在本次 macOS 环境验证，Windows 扩展依赖兼容性尚未实测，原基础启动检查保持不变。
+浏览器打开终端提示的地址（通常 http://127.0.0.1:8000/）。
 
-当前真实离线结果：45 题中字符基线通过 33 题，语义方案通过 38 题；证据 Hit@1 分别为 80.56% 和 91.67%，无答案题拒答准确率分别为 87.50% 和 50.00%。语义召回改善同时出现错误接受，不能据此宣称已解决幻觉。真实 LLM 结果与人工忠实度/相关性评分尚待服务配置及评阅，未用推测数据填充。
+首次运行会下载两个模型（bge-base 约 400 MB、bge-reranker-base 约 600 MB）。已缓存时可设 `HF_HUB_OFFLINE=1` 离线运行。
 
-新增文件：`app/semantic.py`（语义向量/FAISS）、`reindex.py`（增量索引）、`benchmark.py` 和 `app/experiments.py`（完整实验）、`review_results.py`（人评汇总）、`data/course_knowledge.json`（虚构校园资料）、`data/eval_extended.json`（45 题）、`reports/latest/`（实际结果）、`docs/`（设计、评估、失败分析和提交核对）、`scripts/`（图表、Word/PPT 和打包工具）。
+### 4. 启动后自检
 
-详细设计见 [RAG 补充设计](docs/RAG_IMPLEMENTATION.md)，操作见 [业务手册](BUSINESS_OPERATIONS.md)，评估见 [复现与人评说明](docs/EVALUATION_GUIDE.md)，实际失败见 [失败案例分析](docs/FAILURE_ANALYSIS.md)。代码包排除数据库、密钥环境文件和模型缓存；迁移正式知识库仍需另行备份原数据库。
+```powershell
+curl http://127.0.0.1:8000/api/rag/status
+```
 
-## 免费 API 下拉配置（2026-11-03）
+期望返回：
 
-知识配置页已新增服务商与模型下拉框，默认预选 OpenRouter 免费路由；另有 Groq Free Plan、Gemini 免费层及自定义兼容 API。填入自己的 Key 后保存并测试，无需改源码或重启。额度以账户和官方政策为准，不自动切换收费模型。
+```json
+{"retriever":"hybrid","chunks":22686,"indexed_chunks":22686,
+ "llm_configured":true,"bm25":{"built":true}}
+```
 
-配置由 app/llm_config.py 管理，密钥保存在本机 *.llm.json 配置文件，数据库、界面响应和提交包均不包含密钥。配置接口为 GET/PUT/DELETE /api/llm/config；POST /api/llm/test 仅发送固定测试短句。网页配置优先于环境变量；清除后恢复环境变量方式。benchmark.py --with-llm 可读取已保存服务，离线回归禁止远程调用。
+- `llm_configured` 为 `false` → `data/sms.llm.json` 没配好
+- `indexed_chunks` 为 0 或远小于 22686 → 语义向量缺失，hybrid 会退化为纯 BM25
 
-完整操作、限制与官方链接见 [免费 API 配置说明](docs/FREE_API_SETUP.md)。本次已完成协议与错误路径测试，真实平台连通性需要用户自备 Key 后验证。
+## 三、检索模式
+
+| 模式 | 依赖 | 说明 |
+|---|---|---|
+| `hybrid`（推荐） | 字符向量 + 语义向量 + 重排模型 | Hit@5 68%（开发集） |
+| `bm25` | 字符向量 + FTS5 索引 | Hit@5 50% |
+| `hash` | 字符向量 | 代码默认值，最轻量 |
+| `semantic` | 语义向量 | 仅语义检索，Hit@5 50% |
+
+> 四种模式都依赖 `chunks.vector`（字符向量）。该列若为空，bm25 / hash 与产品识别会抛
+> `shapes (4096,) and (0,) not aligned` 异常——按第五节第一条修复。
+
+## 四、项目结构
+
+```
+├── app/
+│   ├── core.py              检索与生成主流程（hybrid_retrieve、reranker、证据门控）
+│   ├── bm25.py              BM25 候选（SQLite FTS5）
+│   ├── semantic.py          语义检索（FAISS）
+│   ├── query.py             查询理解（术语映射、指代改写、型号抽取、转人工识别）
+│   ├── cleaning.py          清洗与按行分块
+│   ├── main.py              FastAPI 服务
+│   └── static/              前端页面
+├── prompts/answer.txt       系统提示词 v2.1（10 条规则）
+├── 语料/                    15 份说明书原文 + manifest.json + 统计.json
+├── 测试集/                  CHAM-QA v7.1（249 / 179 / 70 题 + 冻结清单）
+├── 评估结果/                逐题结果、失败归因、改进实验总表、问答实录、图表
+├── docs/                    期末报告、改动说明、结论证据表、失败分析
+├── data/                    数据库与模型配置
+├── start.bat                一键启动
+├── import_corpus.py         从 语料/ 导入重建数据库
+├── rebuild_char_vectors.py  重建字符向量（秒级，无需模型）
+├── reindex.py               重建语义向量（需 torch）
+└── requirements.txt
+```
+
+## 五、重建与修复
+
+### 情形 1：bm25 / hash 报 `shapes (4096,) and (0,) not aligned`
+
+字符向量为空。执行：
+
+```powershell
+.\.venv\Scripts\python.exe rebuild_char_vectors.py
+```
+
+该脚本不下载模型、CPU 约 5 秒，完成后自检空向量数。
+
+### 情形 2：语义检索不可用 / `indexed_chunks` 为 0
+
+```powershell
+.\.venv\Scripts\python.exe reindex.py        # 重建 bge 语义向量，CPU 约 20 分钟
+```
+
+注意：`reindex.py` **只重建语义向量，不重建字符向量**，两者是不同的向量。
+
+### 情形 3：数据库整体丢失
+
+```powershell
+.\.venv\Scripts\python.exe import_corpus.py          # 从 语料/ 导入 15 份说明书
+.\.venv\Scripts\python.exe rebuild_char_vectors.py   # 字符向量（秒级）
+.\.venv\Scripts\python.exe reindex.py                # 语义向量（需 torch）
+```
+
+`seed.py` 导入的是演示数据（依赖 `data/demo_knowledge.json`），**不用于本项目的 15 份产品语料**。
+
+## 六、复现评估
+
+**本报告 56.4% 用的评测脚本是 `eval_chamqa.py`**（关键词分隔符 + 单位 + 区间归一化）：
+
+```powershell
+.\\.venv\\Scripts\\python.exe eval_chamqa.py            # 测试集 179 题，约 8 分钟
+.\\.venv\\Scripts\\python.exe eval_chamqa.py --limit 5  # 冒烟测试
+.\\.venv\\Scripts\\python.exe eval_chamqa.py --set dev  # 开发集 70 题
+```
+
+输出：`reports/eval_chamqa/summary.json`、`逐题结果.json`、`问答实录.xlsx`（含每题问题、状态、答案、判分）。
+
+`benchmark.py` 是仓库原有的基线对照脚本（仅支持 hash / bm25 / semantic，不含 hybrid），
+依赖 `data/eval_extended.json`（已随包提供），可用于复现早期基线数字。
+
+主要对照：
+
+| 版本 | 检索 | 正确率（179 题） |
+|---|---|---|
+| v1 | 字符 hash，阈值 0.16 | 37.4% |
+| v2 | BM25，阈值 0.10 | 44.1% |
+| v3 | BM25 + bge（RRF） | 51.4% |
+| v4 | v3 + cross-encoder 重排 | 55.9% |
+| **v5** | v4 + BM25 候选直取 | **56.4%** |
+
+检索方式对照（开发集 50 题）：
+
+| 检索方式 | Hit@1 | Hit@3 | Hit@5 |
+|---|---|---|---|
+| 随机基线 | 0.7% | 0.7% | 0.7% |
+| 字符 n-gram | 22.0% | 36.0% | 46.0% |
+| BM25 | 22.0% | 38.0% | 50.0% |
+| 语义（MiniLM） | 6.0% | 12.0% | 24.0% |
+| 语义（bge-base） | 32.0% | 44.0% | 50.0% |
+| 混合（RRF） | 28.0% | 54.0% | 56.0% |
+| **混合 + 重排** | **32.0%** | **56.0%** | **68.0%** |
+
+## 七、已知局限
+
+1. **判分口径**：正确率按关键词匹配统计，衡量字面吻合度，对改写型答案存在系统性惩罚——更强的生成模型（glm-4.6）在此口径下得分反而更低。
+2. **样本量**：179 题的 95% 置信区间宽度约 14 个百分点。
+3. **题集缺陷**：4 道负例题（11%）经核查实为可答问题；未修改题集，剔除后正确率 57.1%。
+4. **算力成本**：语义索引 CPU 约 20 分钟；建议 GPU 或分发预建索引。
+5. **产品分布不均**：最多 55 题、最少 1 题。
+
+## 八、变更记录
+
+- **2026-11-29 修复**（对应仓库 issue #1）：
+  1. 恢复被裁剪的 `chunks.vector`（字符向量），修复 bm25 / hash 与产品识别报错；
+  2. `requirements.txt` 补 `torch`、`sentence-transformers`、`faiss-cpu`；
+  3. 重写 README，明确数据库随包提供、体积与重建流程；
+  4. 新增 `rebuild_char_vectors.py`，修正《数据库说明》中"reindex 重建字符向量"的错误表述；
+  5. `core.py` 增加数据库默认路径回退（`rag.sqlite3` 不存在时用 `sms.sqlite3`），新增 `start.bat`。
+
+## 九、学术诚信
+
+语料为公开渠道获取的产品说明书，仅用于教学研究。模型 API Key 不随包分发。外部方法与数据已在报告第二章标注引用。
+
+## 十、许可
+
+仅用于 RAI-604 课程作业，未经许可不得用于商业用途。

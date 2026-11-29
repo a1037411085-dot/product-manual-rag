@@ -1,0 +1,83 @@
+{
+ "产品数": 15,
+ "文档数": 15,
+ "片段数": 22686,
+ "向量数(bge-base)": 47312,
+ "产品明细": [
+  {
+   "id": "epson_l6558",
+   "name": "Epson L6558/L6578 打印机",
+   "片段数": 6615
+  },
+  {
+   "id": "epson_epc7000a",
+   "name": "Epson EP-C7000a 打印机",
+   "片段数": 4632
+  },
+  {
+   "id": "epson_l14158",
+   "name": "Epson L14158 打印机",
+   "片段数": 4126
+  },
+  {
+   "id": "epson_wfm5193",
+   "name": "Epson WF-M5193 打印机",
+   "片段数": 1676
+  },
+  {
+   "id": "panasonic_nngd586a",
+   "name": "Panasonic 微波炉 NN-GD586A",
+   "片段数": 970
+  },
+  {
+   "id": "panasonic_nngf342m",
+   "name": "Panasonic 微波炉 NN-GF342M",
+   "片段数": 774
+  },
+  {
+   "id": "ac_kfr51lw",
+   "name": "美的空调 KFR-51LW",
+   "片段数": 740
+  },
+  {
+   "id": "panasonic_th55dx500c",
+   "name": "Panasonic 液晶电视 TH-55DX500C",
+   "片段数": 724
+  },
+  {
+   "id": "dji_pocket3",
+   "name": "DJI Osmo Pocket 3",
+   "片段数": 561
+  },
+  {
+   "id": "toshiba_rc18",
+   "name": "东芝全智能电饭煲 RC-18MSPC",
+   "片段数": 549
+  },
+  {
+   "id": "fridge_bcd600",
+   "name": "海尔冰箱 BCD-600WGHSS17NZU1",
+   "片段数": 468
+  },
+  {
+   "id": "washer_wm090mja08hk",
+   "name": "米家9kg洗衣机 WM090MJA08HK",
+   "片段数": 385
+  },
+  {
+   "id": "vacuum_g10_plus",
+   "name": "小米手持吸尘器 G10 Plus",
+   "片段数": 183
+  },
+  {
+   "id": "robotvac_s20",
+   "name": "小米扫拖机器人 S20",
+   "片段数": 164
+  },
+  {
+   "id": "midea_sc2e01m",
+   "name": "Midea 加湿器 SC-2E01M",
+   "片段数": 119
+  }
+ ]
+}

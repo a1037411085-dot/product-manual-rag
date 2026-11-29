@@ -1,0 +1,17 @@
+{
+ "样本": 50,
+ "一致": 46,
+ "Po": 0.92,
+ "Pe": 0.9024,
+ "kappa": 0.1803,
+ "PABAK": 0.84,
+ "AC1": 0.9173,
+ "实质分歧": 2,
+ "实质分歧率": 0.04,
+ "结论": "Po 0.92、AC1 0.92 显示高度一致；Cohen κ 因流行率效应失真",
+ "引用": [
+  "Byrt, Bishop & Carlin (1993) Bias, prevalence and kappa",
+  "Feinstein & Cicchetti (1990) High agreement but low kappa",
+  "Gwet (2008) Computing inter-rater reliability for observational data"
+ ]
+}
